@@ -93,3 +93,53 @@ index 0257098..f166bc3 100644
  export const layerProxyProcess = options => Layer.effectContext(Effect.gen(function* () {
    if (globalThis.process.platform === "win32") {
      return yield* Effect.fail(PlatformError.systemError({
+diff --git a/dist/internal/proxyProcess.js b/dist/internal/proxyProcess.js
+index edd291c..9f80d42 100644
+--- a/dist/internal/proxyProcess.js
++++ b/dist/internal/proxyProcess.js
+@@ -164,6 +164,7 @@ class Proxy {
+   child;
+   // Bounds the wait for `Ready`, and for the reply to each sent request
+   timers = /*#__PURE__*/new Map();
++  heard = 0;
+   constructor(options) {
+     this.options = options;
+     try {
+@@ -295,14 +296,21 @@ class Proxy {
+   }
+   startTimer(key) {
+     const millis = this.options.responseTimeoutMillis;
+-    const timer = setTimeout(() => {
+-      this.stop(Object.assign(new Error(`The proxy process did not respond within ${millis} ms`), {
+-        code: "ETIMEDOUT"
+-      }));
+-    }, millis);
+-    // Whatever waits for the reply keeps the application running
+-    timer.unref();
+-    this.timers.set(key, timer);
++    const arm = heard => {
++      // A busy application runs due timers before it reads replies that are already waiting, so
++      // the deadline is checked after one more poll, and only silence for a whole window counts.
++      const timer = setTimeout(() => setImmediate(() => {
++        if (this.timers.get(key) !== timer) return;
++        if (this.heard !== heard) return arm(this.heard);
++        this.stop(Object.assign(new Error(`The proxy process did not respond within ${millis} ms`), {
++          code: "ETIMEDOUT"
++        }));
++      }), millis);
++      // Whatever waits for the reply keeps the application running
++      timer.unref();
++      this.timers.set(key, timer);
++    };
++    arm(this.heard);
+   }
+   stopTimer(key) {
+     clearTimeout(this.timers.get(key));
+@@ -322,6 +330,7 @@ class Proxy {
+     }
+   }
+   receive(message) {
++    this.heard++;
+     if (message._tag === "Ready") return this.onReady();
+     const command = this.commands.get(message.id);
+     if (command === undefined) return;
